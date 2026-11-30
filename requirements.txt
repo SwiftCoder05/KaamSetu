@@ -29,3 +29,4 @@ pytest-django>=4.9
 
 # optional: PostgreSQL (e.g. your Supabase database) instead of SQLite
 psycopg[binary]>=3.2
+pgvector>=0.3

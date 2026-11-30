@@ -18,6 +18,7 @@ from ..schema import ResumeData, resume_plain_text
 from .ats import build_keywords, contains, dictionary_terms, score
 from .guard import ModelOutput, vet_tailoring
 from .provider import AiDisabledError, AiOutputError, AiProvider, AiUnavailableError
+from .embeddings import retrieve_resume_chunks
 from .semantic import condense_jd, select_bullets
 
 MAX_PROMPT_BULLETS = 16  # resumes with more bullets than this are trimmed to the most JD-relevant ones in the prompt
@@ -107,7 +108,8 @@ def extract_json(raw: str):
 
 
 def run_tailoring(*, ai_enabled: bool, confirmed: bool, resume: ResumeData, job_description: str,
-                  instructions: str = "", provider: AiProvider | None, embedder="auto") -> dict:
+                  instructions: str = "", provider: AiProvider | None, embedder="auto",
+                  version=None) -> dict:
     if not ai_enabled or not confirmed:
         raise AiDisabledError()
     if provider is None:
@@ -115,6 +117,15 @@ def run_tailoring(*, ai_enabled: bool, confirmed: bool, resume: ResumeData, job_
     text = resume_plain_text(resume)
     if not text.strip():
         raise AiOutputError("The selected resume is empty. Add some content first.")
+
+    # RAG: if the version has a stored embedding, retrieve the most relevant chunks for the JD.
+    # This supplements (not replaces) the existing bullet-selection in select_bullets().
+    rag_chunks: list[str] = []
+    if version is not None and getattr(version, "embedding", None) is not None:
+        try:
+            rag_chunks = retrieve_resume_chunks(version, job_description)
+        except Exception:
+            pass  # RAG failure is non-fatal; the existing semantic selection still runs
 
     # Keywords the app can already see, so the model starts from the real gaps.
     known_missing = [k["term"] for k in dictionary_terms(job_description) if not contains(text, k["term"])]
@@ -124,10 +135,14 @@ def run_tailoring(*, ai_enabled: bool, confirmed: bool, resume: ResumeData, job_
     all_bullets = [((sec, i, j), b) for sec, entries in (("experience", resume.experience), ("projects", resume.projects))
                    for i, e in enumerate(entries) for j, b in enumerate(e.bullets)]
     keep, _ = select_bullets(all_bullets, prompt_jd, keep=MAX_PROMPT_BULLETS, embedder=embedder)
+    rag_section = ""
+    if rag_chunks:
+        rag_section = "\n\n<most_relevant_resume_chunks>\n" + "\n".join(f"- {c}" for c in rag_chunks) + "\n</most_relevant_resume_chunks>"
     user = (
         f"<resume>\n{resume_for_prompt(resume, keep if len(keep) < len(all_bullets) else None)}\n</resume>\n\n"
         f"<job_description>\n{prompt_jd}\n</job_description>\n\n"
-        f"<already_detected_missing_keywords>\n{', '.join(known_missing) or '(none)'}\n</already_detected_missing_keywords>\n\n"
+        f"<already_detected_missing_keywords>\n{', '.join(known_missing) or '(none)'}\n</already_detected_missing_keywords>"
+        f"{rag_section}\n\n"
         f"<extra_instructions>\n{instructions or '(none)'}\n</extra_instructions>"
     )
     schema = model_schema()

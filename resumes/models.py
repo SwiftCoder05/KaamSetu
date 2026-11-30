@@ -8,6 +8,13 @@ from django.db import models
 
 from .schema import ResumeData, parse_resume
 
+try:
+    from pgvector.django import VectorField as _VectorField
+    _PGVECTOR = True
+except ImportError:
+    _VectorField = None
+    _PGVECTOR = False
+
 # No base_url: these files have no public URL and are only served by the owner-checked download view.
 private_storage = FileSystemStorage(location=settings.PRIVATE_MEDIA_ROOT)
 
@@ -88,6 +95,9 @@ class ResumeVersion(models.Model):
     locked = models.BooleanField(default=False)
     job_title = models.CharField(max_length=160, blank=True)
     company = models.CharField(max_length=160, blank=True)
+    # Semantic embedding (pgvector). Null when pgvector is not installed or Ollama is unavailable at import time.
+    embedding = (_VectorField(dimensions=768, null=True, blank=True) if _PGVECTOR
+                 else models.JSONField(null=True, blank=True))
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 

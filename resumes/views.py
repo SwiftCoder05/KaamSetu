@@ -16,6 +16,7 @@ from kaamsetu.throttle import hit
 from outreach.files import FileExtractError, detect_file_kind, extract_document_text
 
 from .ai.ats import score as ats_score
+from .ai.embeddings import embed_resume_version
 from .ai.guard import apply_tailoring
 from .ai.provider import AiDisabledError, AiOutputError, AiQuotaError, AiUnavailableError, provider_from_settings, provider_label
 from .ai.tailor import run_tailoring
@@ -122,6 +123,7 @@ def resume_new(request):
         data.basics.name = request.user.profile.full_name[:120]
         data.basics.email = request.user.email[:254]
         v = ResumeVersion.objects.create(resume=resume, label="Version 1", data=data.model_dump(), source=ResumeVersion.Source.BLANK)
+        embed_resume_version(v)
         return redirect(f"{reverse('resume_workspace', args=[resume.pk])}?v={v.pk}&edit=1&tab=ai")
 
     raw = upload.read()
@@ -148,6 +150,7 @@ def resume_new(request):
     resume.save()
     # The imported version is locked: it is the untouched source of truth; edits become new versions.
     v = ResumeVersion.objects.create(resume=resume, label="Imported original", data=data.model_dump(), source=ResumeVersion.Source.IMPORT, locked=True)
+    embed_resume_version(v)
     messages.info(request, "Imported. Review each section: the import is a best guess from the file's text.")
     return redirect(f"{reverse('resume_workspace', args=[resume.pk])}?v={v.pk}&edit=1")
 
@@ -194,6 +197,7 @@ def version_save(request, vid):
     if v.locked or body.get("as_new"):
         n = v.resume.versions.count() + 1
         nv = ResumeVersion.objects.create(resume=v.resume, label=label or f"Version {n}", data=data.model_dump(), source=ResumeVersion.Source.MANUAL)
+        embed_resume_version(nv)
         v.resume.save(update_fields=["updated_at"])
         return JsonResponse({"ok": True, "created": True, "url": f"{reverse('resume_workspace', args=[v.resume_id])}?v={nv.pk}"})
     v.data = data.model_dump()
@@ -292,6 +296,7 @@ def version_tailor(request, vid):
             job_description=jd[:12000],
             instructions=str(body.get("instructions", ""))[:1000],
             provider=provider_from_settings(),
+            version=v,
         )
     except AiDisabledError as e:
         return JsonResponse({"error": str(e)}, status=403)
@@ -356,6 +361,7 @@ def version_apply(request, vid):
     label = "Tailored" + (f" for {job_title}" if job_title else "") + (f" at {company}" if company else "")
     nv = ResumeVersion.objects.create(resume=v.resume, label=label[:160], data=nxt.model_dump(), source=ResumeVersion.Source.AI,
                                       job_title=job_title, company=company)
+    embed_resume_version(nv)
     final = ats_score(resume_plain_text(nxt), _keywords_from(body))
     messages.success(request, f"Tailored resume created: ATS keyword match {final['score']}%, one page.")
     return JsonResponse({"ok": True, "score": final["score"], "url": f"{reverse('resume_workspace', args=[v.resume_id])}?v={nv.pk}"})
